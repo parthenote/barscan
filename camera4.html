@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Barcode Scanner with Native-like Camera Zoom</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <style>
+    body { font-family: sans-serif; margin: 0; padding: 1rem; }
+    h1 { font-size: 1.2rem; margin: 0 0 0.5rem; }
+
+    #videoContainer {
+      position: relative;
+      width: 100%;
+      max-height: 40vh;
+      overflow: hidden;
+      border-radius: 8px;
+      background: #000;
+      /* Allow us to intercept pinch for camera zoom (avoid browser page zoom). */
+      touch-action: none;
+    }
+
+    video {
+      width: 100%;
+      height: auto;
+      background: #000;
+      border-radius: 8px;
+      -webkit-user-drag: none;
+      user-select: none;
+      touch-action: none;
+      transform-origin: center center;
+    }
+
+    #controls {
+      margin-top: 0.5rem;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+
+    button {
+      padding: 0.5rem 0.9rem;
+      font-size: 0.9rem;
+      border-radius: 6px;
+      border: 1px solid #ccc;
+      background: #f5f5f5;
+    }
+
+    #result {
+      margin-top: 0.75rem;
+      padding: 0.6rem;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      min-height: 2em;
+      font-size: 0.9rem;
+      word-wrap: break-word;
+    }
+
+    #previewWrapper {
+      margin-top: 0.75rem;
+    }
+
+    #previewLabel {
+      font-size: 0.9rem;
+      margin-bottom: 0.25rem;
+    }
+
+    /* Captured image area with pinch-to-zoom + crop box */
+    #previewContainer {
+      position: relative;
+      width: 100%;
+      max-height: 40vh;
+      overflow: hidden;
+      border-radius: 8px;
+      border: 1px solid #ddd;
+      touch-action: none; /* allow custom pinch handling */
+      background: #000;
+      display: none; /* hidden until we capture */
+    }
+
+    #previewImage {
+      width: 100%;
+      height: auto;
+      transform-origin: center center;
+      -webkit-user-drag: none;
+      user-select: none;
+      touch-action: none;
+    }
+
+    /* Crop box overlay */
+    #cropBox {
+      position: absolute;
+      border: 2px solid rgba(255, 0, 0, 0.9);
+      box-sizing: border-box;
+      pointer-events: none;
+      border-radius: 4px;
+    }
+
+    #scanCapturedBtn {
+      margin-top: 0.5rem;
+      display: none; /* shown once we have a capture */
+    }
+  </style>
+</head>
+<body>
+  <h1>Barcode Scanner</h1>
+
+  <!-- Live camera preview with native-like zoom -->
+  <div id="videoContainer">
+    <video id="video" autoplay muted playsinline></video>
+  </div>
+
+  <div id="controls">
+    <button id="start">Start Camera</button>
+    <button id="stop" disabled>Stop Camera</button>
+    <button id="capture" disabled>Capture Frame</button>
+  </div>
+
+  <div id="result">No barcode detected yet.</div>
+
+  <!-- Captured image + pinch zoom + crop -->
+  <div id="previewWrapper">
+    <div id="previewLabel">
+      Captured image (pinch to zoom, tap to move red box, then Scan Captured Image):
+    </div>
+    <div id="previewContainer">
+      <img id="previewImage" alt="Captured frame" />
+      <div id="cropBox"></div>
+    </div>
+    <button id="scanCapturedBtn">Scan Captured Image</button>
+  </div>
+
+  <!-- ZXing library -->
+  <script type="module">
+    import { BrowserMultiFormatReader } from "https://cdn.jsdelivr.net/npm/@zxing/library@0.20.0/+esm";
+
+    const video = document.getElementById("video");
+    const videoContainer = document.getElementById("videoContainer");
+    const resultDiv = document.getElementById("result");
+    const startBtn = document.getElementById("start");
+    const stopBtn = document.getElementById("stop");
+    const captureBtn = document.getElementById("capture");
+    const previewContainer = document.getElementById("previewContainer");
+    const previewImage = document.getElementById("previewImage");
+    const scanCapturedBtn = document.getElementById("scanCapturedBtn");
+    const cropBox = document.getElementById("cropBox");
+
+    const codeReader = new BrowserMultiFormatReader();
+    let currentStreamTrack = null;
+    let previewDataUrl = null;
+
+    // Hidden canvas to store full captured frame
+    const captureCanvas = document.createElement("canvas");
+    const captureCtx = captureCanvas.getContext("2d");
+
+    // Canvas for cropped scan region
+    const scanCanvas = document.createElement("canvas");
+    const scanCtx = scanCanvas.getContext("2d");
+
+    // Crop box relative state (center x,y and width/height as fraction of container)
+    let cropRel = {
+      x: 0.5,  // center (0..1)
+      y: 0.5,
+      w: 0.6,  // width ratio
+      h: 0.3   // height ratio
+    };
+
+    function updateCropBoxVisual() {
+      const cw = previewContainer.clientWidth;
+      const ch = previewContainer.clientHeight;
+      if (!cw || !ch) return;
+
+      const boxW = cw * cropRel.w;
+      const boxH = ch * cropRel.h;
+
+      const left = cw * cropRel.x - boxW / 2;
+      const top  = ch * cropRel.y - boxH / 2;
+
+      cropBox.style.width = boxW + "px";
+      cropBox.style.height = boxH + "px";
+      cropBox.style.left = left + "px";
+      cropBox.style.top = top + "px";
+    }
+
+    // ---- CAMERA START / STOP / CAPTURE ----
+
+    async function startCamera() {
+      resultDiv.textContent = "Starting camera...";
+      startBtn.disabled = true;
+      stopBtn.disabled = false;
+      captureBtn.disabled = true;
+
+      try {
+        const constraints = {
+          video: {
+            facingMode: { ideal: "environment" }
+          },
+          audio: false
+        };
+
+        const stream = await navigator.mediaDevices.getUserMedia(constraints);
+        video.srcObject = stream;
+        currentStreamTrack = stream.getVideoTracks()[0];
+
+        // Try to initialize hardware zoom info (if supported)
+        initCameraZoomSupport();
+
+        // Live continuous decode (optional)
+        await codeReader.decodeFromVideoDevice(
+          currentStreamTrack.label ? undefined : null,
+          video,
+          (result, err) => {
+            if (result) {
+              resultDiv.textContent = "Decoded (live): " + result.getText();
+            }
+          }
+        );
+
+        captureBtn.disabled = false;
+        resultDiv.textContent = "Camera running. Pinch on preview to zoom, or capture a frame.";
+      } catch (err) {
+        console.error(err);
+        resultDiv.textContent = "Error starting camera: " + err.message;
+        startBtn.disabled = false;
+        stopBtn.disabled = true;
+        captureBtn.disabled = true;
+      }
+    }
+
+    function stopCamera() {
+      try {
+        codeReader.reset();
+        if (currentStreamTrack) {
+          currentStreamTrack.stop();
+          currentStreamTrack = null;
+        }
+      } catch (e) {
+        console.error(e);
+      }
+      startBtn.disabled = false;
+      stopBtn.disabled = true;
+      captureBtn.disabled = true;
+      resultDiv.textContent = "Camera stopped.";
+    }
+
+    function captureFrame() {
+      if (!video.videoWidth || !video.videoHeight) {
+        resultDiv.textContent = "Camera not ready yet.";
+        return;
+      }
+
+      // Capture full video frame
+      captureCanvas.width = video.videoWidth;
+      captureCanvas.height = video.videoHeight;
+      captureCtx.drawImage(video, 0, 0, captureCanvas.width, captureCanvas.height);
+
+      previewDataUrl = captureCanvas.toDataURL("image/png");
+      previewImage.src = previewDataUrl;
+
+      previewContainer.style.display = "block";
+      scanCapturedBtn.style.display = "inline-block";
+
+      // Reset crop box to center when capturing new frame
+      cropRel.x = 0.5;
+      cropRel.y = 0.5;
+      cropRel.w = 0.6;
+      cropRel.h = 0.3;
+      updateCropBoxVisual();
+
+      resultDiv.textContent =
+        "Captured frame. Pinch to zoom image, tap to move red box, then Scan Captured Image.";
+    }
+
+    async function scanCapturedImage() {
+      if (!previewDataUrl) {
+        resultDiv.textContent = "No captured image to scan.";
+        return;
+      }
+      resultDiv.textContent = "Scanning captured image (crop region)...";
+
+      try {
+        const imgW = captureCanvas.width;
+        const imgH = captureCanvas.height;
+
+        const cropWidthPx  = imgW * cropRel.w;
+        const cropHeightPx = imgH * cropRel.h;
+        let cropCenterX = imgW * cropRel.x;
+        let cropCenterY = imgH * cropRel.y;
+
+        let sx = Math.round(cropCenterX - cropWidthPx / 2);
+        let sy = Math.round(cropCenterY - cropHeightPx / 2);
+        let sw = Math.round(cropWidthPx);
+        let sh = Math.round(cropHeightPx);
+
+        // Clamp to image boundaries
+        if (sx < 0) sx = 0;
+        if (sy < 0) sy = 0;
+        if (sx + sw > imgW) sw = imgW - sx;
+        if (sy + sh > imgH) sh = imgH - sy;
+
+        // Draw cropped region into scanCanvas
+        scanCanvas.width = sw;
+        scanCanvas.height = sh;
+        scanCtx.clearRect(0, 0, sw, sh);
+        scanCtx.drawImage(captureCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+
+        const croppedDataUrl = scanCanvas.toDataURL("image/png");
+        const result = await codeReader.decodeFromImageUrl(croppedDataUrl);
+        resultDiv.textContent = "Decoded (captured/cropped): " + result.getText();
+      } catch (err) {
+        console.error(err);
+        resultDiv.textContent = "No barcode found in selected area.";
+      }
+    }
+
+    startBtn.addEventListener("click", startCamera);
+    stopBtn.addEventListener("click", stopCamera);
+    captureBtn.addEventListener("click", captureFrame);
+    scanCapturedBtn.addEventListener("click", scanCapturedImage);
+
+    // ---- TAP TO MOVE CROP BOX ON CAPTURED IMAGE ----
+    previewContainer.addEventListener("click", (e) => {
+      const rect = previewContainer.getBoundingClientRect();
+      const x = (e.clientX - rect.left) / rect.width;
+      const y = (e.clientY - rect.top) / rect.height;
+
+      const halfW = cropRel.w / 2;
+      const halfH = cropRel.h / 2;
+      cropRel.x = Math.min(Math.max(x, halfW), 1 - halfW);
+      cropRel.y = Math.min(Math.max(y, halfH), 1 - halfH);
+
+      updateCropBoxVisual();
+    });
+
+    // ---- PINCH-TO-ZOOM FOR CAPTURED IMAGE (visual only) ----
+    let imgBaseScale = 1;
+    let imgCurrentScale = 1;
+    let imgStartDistance = 0;
+
+    function getDistance(touches) {
+      const [t1, t2] = touches;
+      const dx = t1.clientX - t2.clientX;
+      const dy = t1.clientY - t2.clientY;
+      return Math.hypot(dx, dy);
+    }
+
+    previewContainer.addEventListener(
+      "touchstart",
+      (e) => {
+        if (e.touches.length === 2) {
+          imgStartDistance = getDistance(e.touches);
+          imgBaseScale = imgCurrentScale;
+        }
+      },
+      { passive: true }
+    );
+
+    previewContainer.addEventListener(
+      "touchmove",
+      (e) => {
+        if (e.touches.length === 2) {
+          e.preventDefault();
+          const newDistance = getDistance(e.touches);
+          const scaleFactor = newDistance / imgStartDistance;
+          imgCurrentScale = Math.min(Math.max(imgBaseScale * scaleFactor, 1), 5); // 1x–5x
+          previewImage.style.transform = `scale(${imgCurrentScale})`;
+        }
+      },
+      { passive: false }
+    );
+
+    previewContainer.addEventListener(
+      "touchend",
+      (e) => {
+        if (e.touches.length < 2) {
+          imgBaseScale = imgCurrentScale;
+        }
+      },
+      { passive: true }
+    );
+
+    window.addEventListener("resize", updateCropBoxVisual);
+
+    // --------------------------------------------------------------------
+    // NATIVE-LIKE CAMERA ZOOM (pinch on live video)
+    // --------------------------------------------------------------------
+    let cameraSupportsZoom = false;
+    let zoomMin = 1;
+    let zoomMax = 5;
+    let currentZoom = 1;
+    let zoomBaseScale = 1;
+    let zoomStartDistance = 0;
+
+    function initCameraZoomSupport() {
+      if (!currentStreamTrack) return;
+      try {
+        const capabilities = currentStreamTrack.getCapabilities
+          ? currentStreamTrack.getCapabilities()
+          : null;
+
+        if (capabilities && "zoom" in capabilities) {
+          cameraSupportsZoom = true;
+          zoomMin = capabilities.zoom.min ?? 1;
+          zoomMax = capabilities.zoom.max ?? 5;
+
+          const settings = currentStreamTrack.getSettings
+            ? currentStreamTrack.getSettings()
+            : {};
+          currentZoom = settings.zoom ?? 1;
+
+          // Clamp into valid range
+          currentZoom = Math.min(Math.max(currentZoom, zoomMin), zoomMax);
+        } else {
+          // No hardware zoom support; fall back to CSS scale of <video>.
+          cameraSupportsZoom = false;
+          zoomMin = 1;
+          zoomMax = 5;
+          currentZoom = 1;
+        }
+      } catch (e) {
+        console.warn("Zoom capabilities not available:", e);
+        cameraSupportsZoom = false;
+        zoomMin = 1;
+        zoomMax = 5;
+        currentZoom = 1;
+      }
+    }
+
+    async function setCameraZoom(newZoom) {
+      newZoom = Math.min(Math.max(newZoom, zoomMin), zoomMax);
+      currentZoom = newZoom;
+
+      if (cameraSupportsZoom && currentStreamTrack) {
+        try {
+          await currentStreamTrack.applyConstraints({ advanced: [{ zoom: newZoom }] });
+          // Keep video CSS unscaled when hardware zoom is available.
+          video.style.transform = "none";
+          return;
+        } catch (e) {
+          console.warn("applyConstraints zoom failed, fallback to CSS zoom:", e);
+        }
+      }
+
+      // Fallback: CSS scale on video element
+      const cssScale = currentZoom;
+      video.style.transform = `scale(${cssScale})`;
+    }
+
+    videoContainer.addEventListener(
+      "touchstart",
+      (e) => {
+        if (e.touches.length === 2) {
+          zoomStartDistance = getDistance(e.touches);
+          zoomBaseScale = currentZoom;
+        }
+      },
+      { passive: true }
+    );
+
+    videoContainer.addEventListener(
+      "touchmove",
+      (e) => {
+        if (e.touches.length === 2) {
+          e.preventDefault();
+          const newDistance = getDistance(e.touches);
+          const scaleFactor = newDistance / zoomStartDistance;
+
+          // Map scaleFactor to zoom range; base is current zoom
+          const targetZoom = zoomBaseScale * scaleFactor;
+          setCameraZoom(targetZoom);
+        }
+      },
+      { passive: false }
+    );
+
+    videoContainer.addEventListener(
+      "touchend",
+      (e) => {
+        if (e.touches.length < 2) {
+          // Gesture finished; we keep currentZoom as new base
+          zoomBaseScale = currentZoom;
+        }
+      },
+      { passive: true }
+    );
+  </script>
+</body>
+</html>
