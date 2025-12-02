@@ -2,34 +2,105 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>Barcode Scanner</title>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Barcode Scanner with Capture + Zoom</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
   <style>
     body { font-family: sans-serif; margin: 0; padding: 1rem; }
-    video { width: 100%; max-height: 60vh; background: #000; }
+    h1 { font-size: 1.2rem; margin: 0 0 0.5rem; }
+
+    video {
+      width: 100%;
+      max-height: 40vh;
+      background: #000;
+      border-radius: 8px;
+    }
+
+    #controls {
+      margin-top: 0.5rem;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+
+    button {
+      padding: 0.5rem 0.9rem;
+      font-size: 0.9rem;
+      border-radius: 6px;
+      border: 1px solid #ccc;
+      background: #f5f5f5;
+    }
+
     #result {
-      margin-top: 1rem;
-      padding: 0.75rem;
+      margin-top: 0.75rem;
+      padding: 0.6rem;
       border: 1px solid #ccc;
       border-radius: 4px;
-      word-wrap: break-word;
       min-height: 2em;
+      font-size: 0.9rem;
+      word-wrap: break-word;
     }
-    button {
+
+    #previewWrapper {
+      margin-top: 0.75rem;
+    }
+
+    #previewLabel {
+      font-size: 0.9rem;
+      margin-bottom: 0.25rem;
+    }
+
+    /* Captured image area with pinch-to-zoom */
+    #previewContainer {
+      position: relative;
+      width: 100%;
+      max-height: 40vh;
+      overflow: hidden;
+      border-radius: 8px;
+      border: 1px solid #ddd;
+      touch-action: none; /* allow custom pinch handling */
+      background: #000;
+      display: none; /* hidden until we capture */
+    }
+
+    #previewImage {
+      width: 100%;
+      height: auto;
+      transform-origin: center center;
+      -webkit-user-drag: none;
+      user-select: none;
+      touch-action: none;
+    }
+
+    #scanCapturedBtn {
       margin-top: 0.5rem;
-      padding: 0.5rem 1rem;
+      display: none; /* shown once we have a capture */
     }
   </style>
 </head>
 <body>
   <h1>Barcode Scanner</h1>
 
+  <!-- Live camera preview -->
   <video id="video" autoplay muted playsinline></video>
-  <div id="result">No barcode detected yet.</div>
-  <button id="start">Start Scanner</button>
-  <button id="stop" disabled>Stop Scanner</button>
 
-  <!-- ZXing library from CDN -->
+  <div id="controls">
+    <button id="start">Start Camera</button>
+    <button id="stop" disabled>Stop Camera</button>
+    <button id="capture" disabled>Capture Frame</button>
+  </div>
+
+  <div id="result">No barcode detected yet.</div>
+
+  <!-- Captured image + pinch zoom -->
+  <div id="previewWrapper">
+    <div id="previewLabel">Captured image (pinch to zoom, then Scan):</div>
+    <div id="previewContainer">
+      <img id="previewImage" alt="Captured frame" />
+    </div>
+    <button id="scanCapturedBtn">Scan Captured Image</button>
+  </div>
+
+  <!-- ZXing library -->
   <script type="module">
     import { BrowserMultiFormatReader } from "https://cdn.jsdelivr.net/npm/@zxing/library@0.20.0/+esm";
 
@@ -37,17 +108,26 @@
     const resultDiv = document.getElementById("result");
     const startBtn = document.getElementById("start");
     const stopBtn = document.getElementById("stop");
+    const captureBtn = document.getElementById("capture");
+    const previewContainer = document.getElementById("previewContainer");
+    const previewImage = document.getElementById("previewImage");
+    const scanCapturedBtn = document.getElementById("scanCapturedBtn");
 
     const codeReader = new BrowserMultiFormatReader();
     let currentStreamTrack = null;
+    let previewDataUrl = null;
 
-    async function startScanner() {
+    // A hidden canvas used for capture
+    const captureCanvas = document.createElement("canvas");
+    const captureCtx = captureCanvas.getContext("2d");
+
+    async function startCamera() {
       resultDiv.textContent = "Starting camera...";
       startBtn.disabled = true;
       stopBtn.disabled = false;
+      captureBtn.disabled = true;
 
       try {
-        // Prefer rear camera
         const constraints = {
           video: {
             facingMode: { ideal: "environment" }
@@ -57,33 +137,32 @@
 
         const stream = await navigator.mediaDevices.getUserMedia(constraints);
         video.srcObject = stream;
-
-        // Keep track so we can stop later
         currentStreamTrack = stream.getVideoTracks()[0];
 
-        // Start decode loop (continuously reads frames)
+        // Start continuous decode from video (optional; you can comment out if you only want captured scan)
         await codeReader.decodeFromVideoDevice(
-          currentStreamTrack.label ? undefined : null, // deviceId (let library choose)
+          currentStreamTrack.label ? undefined : null,
           video,
-          (result, err, controls) => {
+          (result, err) => {
             if (result) {
-              resultDiv.textContent = "Decoded: " + result.getText();
-              // If you want to stop after first read, uncomment:
-              // controls.stop();
-              // stopScanner();
+              resultDiv.textContent = "Decoded (live): " + result.getText();
             }
-            // err can be ignored; it just means "no code in this frame"
+            // ignore err, it's just "no code in this frame"
           }
         );
+
+        captureBtn.disabled = false;
+        resultDiv.textContent = "Camera running. Point at barcode or capture a frame.";
       } catch (err) {
         console.error(err);
-        resultDiv.textContent = "Error: " + err.message;
+        resultDiv.textContent = "Error starting camera: " + err.message;
         startBtn.disabled = false;
         stopBtn.disabled = true;
+        captureBtn.disabled = true;
       }
     }
 
-    function stopScanner() {
+    function stopCamera() {
       try {
         codeReader.reset();
         if (currentStreamTrack) {
@@ -95,11 +174,87 @@
       }
       startBtn.disabled = false;
       stopBtn.disabled = true;
-      resultDiv.textContent = "Scanner stopped.";
+      captureBtn.disabled = true;
+      resultDiv.textContent = "Camera stopped.";
     }
 
-    startBtn.addEventListener("click", startScanner);
-    stopBtn.addEventListener("click", stopScanner);
+    function captureFrame() {
+      if (!video.videoWidth || !video.videoHeight) {
+        resultDiv.textContent = "Camera not ready yet.";
+        return;
+      }
+
+      // Capture at full video resolution
+      captureCanvas.width = video.videoWidth;
+      captureCanvas.height = video.videoHeight;
+      captureCtx.drawImage(video, 0, 0, captureCanvas.width, captureCanvas.height);
+
+      previewDataUrl = captureCanvas.toDataURL("image/png");
+      previewImage.src = previewDataUrl;
+
+      previewContainer.style.display = "block";
+      scanCapturedBtn.style.display = "inline-block";
+
+      resultDiv.textContent = "Captured frame. Pinch to zoom, then Scan Captured Image.";
+    }
+
+    async function scanCapturedImage() {
+      if (!previewDataUrl) {
+        resultDiv.textContent = "No captured image to scan.";
+        return;
+      }
+      resultDiv.textContent = "Scanning captured image...";
+
+      try {
+        const result = await codeReader.decodeFromImageUrl(previewDataUrl);
+        resultDiv.textContent = "Decoded (captured): " + result.getText();
+      } catch (err) {
+        console.error(err);
+        resultDiv.textContent = "No barcode found in captured image.";
+      }
+    }
+
+    startBtn.addEventListener("click", startCamera);
+    stopBtn.addEventListener("click", stopCamera);
+    captureBtn.addEventListener("click", captureFrame);
+    scanCapturedBtn.addEventListener("click", scanCapturedImage);
+
+    // ---- Simple pinch-to-zoom on previewImage (visual only) ----
+    let baseScale = 1;
+    let currentScale = 1;
+    let startDistance = 0;
+
+    function getDistance(touches) {
+      const [t1, t2] = touches;
+      const dx = t1.clientX - t2.clientX;
+      const dy = t1.clientY - t2.clientY;
+      return Math.hypot(dx, dy);
+    }
+
+    previewContainer.addEventListener("touchstart", (e) => {
+      if (e.touches.length === 2) {
+        startDistance = getDistance(e.touches);
+        baseScale = currentScale;
+      }
+    }, { passive: true });
+
+    previewContainer.addEventListener("touchmove", (e) => {
+      if (e.touches.length === 2) {
+        e.preventDefault(); // we handle zoom ourselves
+        const newDistance = getDistance(e.touches);
+        const scaleFactor = newDistance / startDistance;
+        currentScale = Math.min(Math.max(baseScale * scaleFactor, 1), 5); // limit 1x–5x
+        previewImage.style.transform = `scale(${currentScale})`;
+      }
+    }, { passive: false });
+
+    previewContainer.addEventListener("touchend", (e) => {
+      if (e.touches.length < 2) {
+        // Gesture ended; keep last scale as base
+        baseScale = currentScale;
+      }
+    });
+
   </script>
 </body>
 </html>
