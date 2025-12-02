@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Barcode Scanner</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <style>
+    body { font-family: sans-serif; margin: 0; padding: 1rem; }
+    video { width: 100%; max-height: 60vh; background: #000; }
+    #result {
+      margin-top: 1rem;
+      padding: 0.75rem;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      word-wrap: break-word;
+      min-height: 2em;
+    }
+    button {
+      margin-top: 0.5rem;
+      padding: 0.5rem 1rem;
+    }
+  </style>
+</head>
+<body>
+  <h1>Barcode Scanner</h1>
+
+  <video id="video" autoplay muted playsinline></video>
+  <div id="result">No barcode detected yet.</div>
+  <button id="start">Start Scanner</button>
+  <button id="stop" disabled>Stop Scanner</button>
+
+  <!-- ZXing library from CDN -->
+  <script type="module">
+    import { BrowserMultiFormatReader } from "https://cdn.jsdelivr.net/npm/@zxing/library@0.20.0/+esm";
+
+    const video = document.getElementById("video");
+    const resultDiv = document.getElementById("result");
+    const startBtn = document.getElementById("start");
+    const stopBtn = document.getElementById("stop");
+
+    const codeReader = new BrowserMultiFormatReader();
+    let currentStreamTrack = null;
+
+    async function startScanner() {
+      resultDiv.textContent = "Starting camera...";
+      startBtn.disabled = true;
+      stopBtn.disabled = false;
+
+      try {
+        // Prefer rear camera
+        const constraints = {
+          video: {
+            facingMode: { ideal: "environment" }
+          },
+          audio: false
+        };
+
+        const stream = await navigator.mediaDevices.getUserMedia(constraints);
+        video.srcObject = stream;
+
+        // Keep track so we can stop later
+        currentStreamTrack = stream.getVideoTracks()[0];
+
+        // Start decode loop (continuously reads frames)
+        await codeReader.decodeFromVideoDevice(
+          currentStreamTrack.label ? undefined : null, // deviceId (let library choose)
+          video,
+          (result, err, controls) => {
+            if (result) {
+              resultDiv.textContent = "Decoded: " + result.getText();
+              // If you want to stop after first read, uncomment:
+              // controls.stop();
+              // stopScanner();
+            }
+            // err can be ignored; it just means "no code in this frame"
+          }
+        );
+      } catch (err) {
+        console.error(err);
+        resultDiv.textContent = "Error: " + err.message;
+        startBtn.disabled = false;
+        stopBtn.disabled = true;
+      }
+    }
+
+    function stopScanner() {
+      try {
+        codeReader.reset();
+        if (currentStreamTrack) {
+          currentStreamTrack.stop();
+          currentStreamTrack = null;
+        }
+      } catch (e) {
+        console.error(e);
+      }
+      startBtn.disabled = false;
+      stopBtn.disabled = true;
+      resultDiv.textContent = "Scanner stopped.";
+    }
+
+    startBtn.addEventListener("click", startScanner);
+    stopBtn.addEventListener("click", stopScanner);
+  </script>
+</body>
+</html>
